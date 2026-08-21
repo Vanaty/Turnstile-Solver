@@ -51,6 +51,55 @@ handler = logging.StreamHandler(sys.stdout)
 logger.addHandler(handler)
 
 
+import aiofiles
+import asyncio
+import itertools
+import httpx
+
+class ProxyPool:
+    def __init__(self, filename="proxies.txt"):
+        self.filename = filename
+        self._cycle = None
+
+    async def get_all(self):
+        async with aiofiles.open(self.filename, "r") as f:
+            proxies = [
+                line.strip()
+                async for line in f
+                if line.strip() and not line.startswith("#")
+            ]
+        return proxies
+
+    async def load(self):
+        proxies = await self.get_all()
+        self._cycle = itertools.cycle(proxies)
+
+    async def check_proxy(self, proxy):
+        try:
+            async with httpx.AsyncClient(
+                proxy=proxy,
+                timeout=5,
+                verify=True,  # Vérifie le certificat SSL
+            ) as client:
+                r = await client.get("https://api.ipify.org")
+                return r.status_code == 200
+        except Exception:
+            return False
+
+    async def get_proxy(self):
+        if self._cycle is None:
+            await self.load()
+
+        # Teste les proxies jusqu'à en trouver un valide
+        for _ in range(1000):  # Évite une boucle infinie
+            proxy = next(self._cycle)
+
+            if await self.check_proxy(proxy):
+                return proxy
+
+        raise RuntimeError("Aucun proxy valide trouvé.")
+
+
 class TurnstileAPIServer:
 
     def __init__(self, headless: bool, useragent: str, debug: bool, browser_type: str, thread: int, proxy_support: bool):
@@ -63,6 +112,7 @@ class TurnstileAPIServer:
         self.thread_count = thread
         self.proxy_support = proxy_support
         self.browser_pool = asyncio.Queue()
+        self.proxy_pool = ProxyPool()
         self.browser_args = []
         if useragent:
             self.browser_args.append(f"--user-agent={useragent}")
@@ -93,6 +143,7 @@ class TurnstileAPIServer:
         self.app.before_serving(self._startup)
         self.app.route('/turnstile', methods=['POST'])(self.process_turnstile)
         self.app.route('/result', methods=['GET'])(self.get_result)
+        self.app.route('/proxies', methods=['GET'])(self.get_proxies)
         self.app.route('/')(self.index)
 
     async def _startup(self) -> None:
@@ -136,14 +187,10 @@ class TurnstileAPIServer:
         proxy = None
 
         index, browser = await self.browser_pool.get()
-
+        if not browser.is_connected():
+            raise RuntimeError('Browser Disconnected')
         if self.proxy_support:
-            proxy_file_path = os.path.join(os.getcwd(), "proxies.txt")
-
-            with open(proxy_file_path) as proxy_file:
-                proxies = [line.strip() for line in proxy_file if line.strip()]
-
-            proxy = random.choice(proxies) if proxies else None
+            proxy = await self.proxy_pool.get_proxy()
 
             if proxy:
                 parts = proxy.split(':')
@@ -173,7 +220,7 @@ class TurnstileAPIServer:
             if self.debug:
                 logger.debug(f"Browser {index}: Setting up Turnstile widget dimensions")
 
-            await page.wait_for_selector('[name=cf-turnstile-response]', state="attached", timeout=15000)
+            #await page.wait_for_selector('[name=cf-turnstile-response]', state="attached", timeout=15000)
             await page.eval_on_selector(f"{cf_selector}", "el => el.style.width = '70px'")
 
             # await page.wait_for_selector('[name="cf-turnstile-response"]', state="attached", timeout=15000)
@@ -188,7 +235,7 @@ class TurnstileAPIServer:
                             logger.debug(f"Browser {index}: Attempt {_} - No Turnstile response yet")
 
                         await page.locator(f"{cf_selector}").click(timeout=5000)
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(2)
                     else:
                         elapsed_time = round(time.time() - start_time, 3)
 
@@ -223,6 +270,7 @@ class TurnstileAPIServer:
 
         data = await request.get_json()
         url = data.get("url")
+        #cf_selector = "//div[@Id='cf-turnstile']"
         cf_selector = data.get("cf_selector")
         sitekey = data.get("sitekey")
         action = data.get("action")
@@ -264,6 +312,15 @@ class TurnstileAPIServer:
             status_code = 422
 
         return result, status_code
+
+    async def get_proxies(self):
+        proxies = await self.proxy_pool.get_all()
+
+        return jsonify({
+            "count": len(proxies),
+            "proxies": proxies
+        })
+
 
     @staticmethod
     async def index():
@@ -313,7 +370,7 @@ def parse_args():
 
     parser.add_argument('--headless', type=bool, default=False, help='Run the browser in headless mode, without opening a graphical interface. This option requires the --useragent argument to be set (default: False)')
     parser.add_argument('--useragent', type=str, default=None, help='Specify a custom User-Agent string for the browser. If not provided, the default User-Agent is used')
-    parser.add_argument('--debug', type=bool, default=False, help='Enable or disable debug mode for additional logging and troubleshooting information (default: False)')
+    parser.add_argument('--debug', type=bool, default=True, help='Enable or disable debug mode for additional logging and troubleshooting information (default: False)')
     parser.add_argument('--browser_type', type=str, default='chromium', help='Specify the browser type for the solver. Supported options: chromium, chrome, msedge, camoufox (default: chromium)')
     parser.add_argument('--thread', type=int, default=1, help='Set the number of browser threads to use for multi-threaded mode. Increasing this will speed up execution but requires more resources (default: 1)')
     parser.add_argument('--proxy', type=bool, default=False, help='Enable proxy support for the solver (Default: False)')
