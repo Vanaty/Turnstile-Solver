@@ -252,13 +252,13 @@ class TurnstileAPIServer:
                 elapsed_time = round(time.time() - start_time, 3)
                 self.results[task_id] = {"value": "CAPTCHA_FAIL", "elapsed_time": elapsed_time}
                 if self.debug:
-                    page.screenshot(path=f"turnstile_fail_{task_id}.png")
+                    await page.screenshot(path=f"turnstile_fail_{task_id}.png")
                     logger.error(f"Browser {index}: Error solving Turnstile in {COLORS.get('RED')}{elapsed_time}{COLORS.get('RESET')} Seconds")
         except Exception as e:
             elapsed_time = round(time.time() - start_time, 3)
             self.results[task_id] = {"value": "CAPTCHA_FAIL", "elapsed_time": elapsed_time}
             if self.debug:
-                page.screenshot(path=f"turnstile_fail_{task_id}.png")
+                await page.screenshot(path=f"turnstile_fail_{task_id}.png")
                 logger.error(f"Browser {index}: Error solving Turnstile: {str(e)}")
         finally:
             if self.debug:
